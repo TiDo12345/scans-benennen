@@ -375,7 +375,8 @@ def openai_antwort(client: openai.OpenAI, inhalt: str, modell: str, effort: str)
     extra = {"reasoning_effort": effort} if effort else {}
     antwort = client.chat.completions.create(
         model=modell,
-        max_tokens=8000,  # enthaelt bei denkenden Modellen auch die Denk-Token
+        max_tokens=32000,  # enthaelt bei denkenden Modellen auch die Denk-Token (GLM 5.3 braucht viel)
+        temperature=0,  # moeglichst gleiche Namen bei gleichem Text
         messages=[{"role": "system", "content": ANWEISUNG},
                   {"role": "user", "content": inhalt}],
         response_format={"type": "json_schema",
