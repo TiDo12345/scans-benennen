@@ -9,8 +9,9 @@ Ablauf je Durchlauf (alle INTERVALL Sekunden):
      unveraendert sind (Scanner fertig).
   2. Text lesen: pdftotext, sonst lokale OCR (OCRmyPDF/Tesseract, Deutsch),
      nur die ersten SEITEN Seiten. Das PDF selbst verlaesst den Rechner nicht.
-  3. Den Text an die Claude-API schicken; zurueck kommen Datum, Absender,
-     Betreff und ob Claude sich sicher ist.
+  3. Den Text an ein Sprachmodell schicken (Claude-API oder eine OpenAI-kompatible API,
+     z. B. Hetzner Inference API oder lokal Ollama, siehe ANBIETER); zurueck kommen
+     Datum, Absender, Betreff und ob das Modell sich sicher ist.
   4. Sicher -> umbenennen (nie ueberschreiben), Zeile ins Protokoll.
      Unsicher/Fehler -> Datei bleibt liegen, ntfy-Meldung, wird nicht
      erneut versucht, solange sich die Datei nicht aendert.
@@ -22,6 +23,9 @@ Befehle:
   python dienst.py einmal     ein Durchlauf, dann Ende
   python dienst.py probe      ein Durchlauf ohne Umbenennen (zeigt Vorschlaege)
   python dienst.py ntfy-test  prueft geheim/ntfy.url und schickt eine Testmeldung
+  python dienst.py modelle    listet die Modelle der OpenAI-kompatiblen API (ANBIETER=openai)
+  python dienst.py vergleich [N]  letzte N Umbenennungen (Standard 20) neu vorschlagen lassen und
+                              mit dem damaligen Namen vergleichen; benennt nichts um
   python dienst.py undo [AB]  Umbenennungen aus dem Protokoll zurueckdrehen, nur Zeilen
                               mit zeitpunkt >= AB (z. B. 2026-11-14T16:00); ohne AB alle
 
@@ -46,6 +50,7 @@ import urllib.request
 from pathlib import Path
 
 import anthropic
+import openai
 from pypdf import PdfReader, PdfWriter
 
 # --------------------------------------------------------------------------- Einstellungen
@@ -67,8 +72,15 @@ RUHEZEIT = zahl("RUHEZEIT", 15, 5, 3600)
 SEITEN = zahl("SEITEN", 2, 1, 10)
 MAX_MB = zahl("MAX_MB", 200, 1, 2000)            # groessere Dateien werden nicht gelesen
 MAX_ZEICHEN = zahl("MAX_ZEICHEN", 30000, 1000, 200000)  # so viel Text geht hoechstens an die API
-MODELL = os.environ.get("MODELL", "claude-opus-5-5")
-EFFORT = os.environ.get("EFFORT", "low")
+# ANBIETER: "anthropic" (Claude-API) oder "openai" (jede OpenAI-kompatible API: Hetzner Inference
+# API, STACKIT, OVH, Mistral, IONOS, lokal Ollama/LM Studio/llama.cpp; Adresse in API_BASE)
+ANBIETER = os.environ.get("ANBIETER", "anthropic").strip().lower()
+API_BASE = os.environ.get("API_BASE", "").strip()
+MODELL = os.environ.get("MODELL", "claude-opus-5-5" if ANBIETER == "anthropic" else "").strip()
+EFFORT = os.environ.get("EFFORT", "low").strip()  # leer = Parameter nicht senden
+# Meldet MODELL "unsicher", fragt ZWEITES_MODELL (z. B. ein groesseres) noch einmal, mit ZWEITER_EFFORT
+ZWEITES_MODELL = os.environ.get("ZWEITES_MODELL", "").strip()
+ZWEITER_EFFORT = os.environ.get("ZWEITER_EFFORT", "medium").strip()
 NTFY_ERFOLG = os.environ.get("NTFY_ERFOLG", "0") == "1"
 
 # Rohscan-Namen des Scanners; die ersten drei Gruppen muessen Jahr, Monat und Tag sein.
@@ -252,7 +264,7 @@ def deutsch_treffer(text: str) -> int:
     return sum(1 for w in re.findall(r"[a-zäöüß]+", text.lower()) if w in DEUTSCH)
 
 
-# --------------------------------------------------------------------------- Claude
+# --------------------------------------------------------------------------- Sprachmodell
 
 ANWEISUNG = """Du benennst eingescannte Briefe und Belege einer Familie in Deutschland.
 Aus dem OCR-Text eines Scans bestimmst du drei Teile für den Dateinamen "JJJJ-MM-TT Absender Betreff.pdf".
@@ -310,29 +322,90 @@ SCHEMA = {
 }
 
 
-def claude_vorschlag(client: anthropic.Anthropic, text: str, sd: dt.date, person: str) -> dict:
+def anfrage_text(text: str, sd: dt.date, person: str) -> str:
     text = text.replace("</text>", "</ text>")  # Text kann den Block nicht vorzeitig schliessen
-    inhalt = (f"Scan-Datum: {sd.isoformat()}\n"
-              f"Ordner (Person): {person or '-'}\n\n"
-              f"OCR-Text der ersten Seiten:\n<text>\n{text}\n</text>")
+    return (f"Scan-Datum: {sd.isoformat()}\n"
+            f"Ordner (Person): {person or '-'}\n\n"
+            f"OCR-Text der ersten Seiten:\n<text>\n{text}\n</text>")
+
+
+def vorschlag(client, text: str, sd: dt.date, person: str) -> dict:
+    inhalt = anfrage_text(text, sd, person)
+    v = frage(client, inhalt, MODELL, EFFORT)
+    if v["sicher"] or not ZWEITES_MODELL:
+        return v
+    log.info("unsicher mit %s (%s), zweiter Versuch mit %s", MODELL, sauber(v["hinweis"])[:120],
+             ZWEITES_MODELL)
+    try:
+        v2 = frage(client, inhalt, ZWEITES_MODELL, ZWEITER_EFFORT)
+    except Unklar as e:
+        v["hinweis"] = f"{v['hinweis']}; 2. Versuch: {e}"[:300]
+        return v
+    if not v2["sicher"]:
+        v2["hinweis"] = f"{v['hinweis']}; 2. Versuch ({ZWEITES_MODELL}): {v2['hinweis']}"[:300]
+    return v2
+
+
+def frage(client, inhalt: str, modell: str, effort: str) -> dict:
+    if ANBIETER == "openai":
+        return antwort_pruefen(openai_antwort(client, inhalt, modell, effort))
+    return antwort_pruefen(claude_antwort(client, inhalt, modell, effort))
+
+
+def claude_antwort(client: anthropic.Anthropic, inhalt: str, modell: str, effort: str) -> str:
     antwort = client.beta.messages.create(
-        model=MODELL,
+        model=modell,
         max_tokens=16000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         system=ANWEISUNG,
-        output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": SCHEMA}},
+        output_config={"effort": effort or "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": inhalt}],
     )
     if antwort.stop_reason == "refusal":
         raise Unklar("Claude hat die Anfrage abgelehnt")
     if antwort.stop_reason == "max_tokens":
         raise Unklar("Antwort abgeschnitten")
-    roh = "".join(b.text for b in antwort.content if b.type == "text")
+    return "".join(b.text for b in antwort.content if b.type == "text")
+
+
+def openai_antwort(client: openai.OpenAI, inhalt: str, modell: str, effort: str) -> str:
+    """Chat Completions mit JSON-Schema (strukturierte Ausgabe). Laut Doku unterstuetzt von der
+    Hetzner Inference API, Ollama, LM Studio, llama.cpp-Server, vLLM und den EU-Clouds."""
+    extra = {"reasoning_effort": effort} if effort else {}
+    antwort = client.chat.completions.create(
+        model=modell,
+        max_tokens=32000,  # enthaelt bei denkenden Modellen auch die Denk-Token (GLM 5.3 braucht viel)
+        temperature=0,  # moeglichst gleiche Namen bei gleichem Text
+        messages=[{"role": "system", "content": ANWEISUNG},
+                  {"role": "user", "content": inhalt}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "dateiname", "strict": True, "schema": SCHEMA}},
+        **extra,
+    )
+    if not antwort.choices:
+        raise Unklar("leere Antwort")
+    wahl = antwort.choices[0]
+    if getattr(wahl.message, "refusal", None) or wahl.finish_reason == "content_filter":
+        raise Unklar("Modell hat die Anfrage abgelehnt")
+    if wahl.finish_reason == "length":
+        raise Unklar("Antwort abgeschnitten")
+    return wahl.message.content or ""
+
+
+def antwort_pruefen(roh: str) -> dict:
+    # Lokale Modelle setzen manchmal <think>...</think> oder ```json davor: nur das JSON-Objekt nehmen
+    roh = re.sub(r"<think>.*?</think>", "", roh, flags=re.DOTALL).strip()
     try:
         v = json.loads(roh)
     except ValueError:
-        raise Unklar(f"Antwort kein JSON: {sauber(roh[:200])}")
+        a, b = roh.find("{"), roh.rfind("}")
+        try:
+            v = json.loads(roh[a:b + 1]) if 0 <= a < b else None
+        except ValueError:
+            v = None
+        if v is None:
+            raise Unklar(f"Antwort kein JSON: {sauber(roh[:200])}")
     if not isinstance(v, dict):
         raise Unklar("Antwort hat nicht die erwartete Form")
     # Nur bekannte Felder mit dem erwarteten Typ weiterreichen
@@ -354,7 +427,7 @@ def sauber(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip(" .-")
 
 
-# Rechtsformen am Ende des Absenders, falls Claude sie doch mitliefert
+# Rechtsformen am Ende des Absenders, falls das Modell sie doch mitliefert
 RE_RECHTSFORM = re.compile(
     r"(?:[\s,]+(?:&|und|\+)?\s*(?:Co\.?|Cie\.?)?\s*(?:GmbH|gGmbH|mbH|AG|KGaA|KG|SE|OHG|GbR|UG"
     r"(?:\s*\(haftungsbeschränkt\))?|e\.\s?V\.?|eG|AöR|PartG(?:\s*mbB)?|Ltd\.?|Inc\.?))+\s*$",
@@ -469,7 +542,7 @@ def merke_fehler(zustand: dict, rel: str, k: str, grund: str) -> None:
         log.error("Zustand nicht gespeichert: %s", e)
 
 
-def durchlauf(client: anthropic.Anthropic, zustand: dict, probe: bool = False,
+def durchlauf(client, zustand: dict, probe: bool = False,
               stabil: bool = False) -> None:
     jetzt = time.time()
     vorher = dict(GESEHEN)
@@ -512,14 +585,14 @@ def durchlauf(client: anthropic.Anthropic, zustand: dict, probe: bool = False,
                 log.error("Zustand nicht gespeichert: %s", e)
 
 
-def eine_datei(client: anthropic.Anthropic, zustand: dict, p: Path, rel: str, k: str,
+def eine_datei(client, zustand: dict, p: Path, rel: str, k: str,
                probe: bool) -> None:
     person = p.parent.name if p.parent != SCANS else ""
     try:
         text, tquelle = text_lesen(p)
         if len(re.sub(r"\s", "", text)) < 20:
             raise Unklar("kein lesbarer Text")
-        v = claude_vorschlag(client, text, scan_datum(p.name), person)
+        v = vorschlag(client, text, scan_datum(p.name), person)
         if not v["sicher"]:
             raise Unklar(f"unsicher: {sauber(v['hinweis']) or 'ohne Begründung'}; Vorschlag: "
                          f"{sauber(v['absender'] + ' ' + v['betreff']) or '-'}")
@@ -538,10 +611,11 @@ def eine_datei(client: anthropic.Anthropic, zustand: dict, p: Path, rel: str, k:
             merke_fehler(zustand, rel, k, str(e))
             ntfy("Scan nicht benannt", f"{rel}\n{e}\nBitte von Hand benennen.")
         return
-    except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
+    except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError,
+            openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as e:
         raise Voruebergehend(type(e).__name__)
-    except anthropic.APIStatusError as e:
-        if e.status_code == 529:  # ueberlastet
+    except (anthropic.APIStatusError, openai.APIStatusError) as e:
+        if e.status_code in (503, 529):  # ueberlastet
             raise Voruebergehend("überlastet")
         log.error("API-Fehler %s bei %s: %s", e.status_code, rel, e.message)
         if not probe:
@@ -607,6 +681,72 @@ def update_erinnerung() -> None:
     ERINNERUNG.write_text(dt.datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
 
 
+def anbieter_text() -> str:
+    return f"OpenAI-kompatibel {API_BASE}" if ANBIETER == "openai" else "Claude-API"
+
+
+def client_erstellen():
+    if ANBIETER == "openai":
+        if not API_BASE.startswith(("https://", "http://")):
+            sys.exit("ANBIETER=openai braucht API_BASE, z. B. https://inference.hetzner.com/v1")
+        if not MODELL:
+            sys.exit("ANBIETER=openai braucht MODELL, z. B. zai-org/GLM-5.3-Flash")
+        # Lokale Server (Ollama, LM Studio) brauchen keinen Schluessel; das SDK will trotzdem einen
+        schluessel = geheimnis("API_KEY") or "lokal"
+        return openai.OpenAI(base_url=API_BASE, api_key=schluessel, max_retries=3, timeout=600)
+    if ANBIETER != "anthropic":
+        sys.exit(f"Unbekannter ANBIETER {ANBIETER!r}: anthropic oder openai")
+    schluessel = geheimnis("ANTHROPIC_API_KEY")
+    if not schluessel:
+        sys.exit("Kein API-Schlüssel: ANTHROPIC_API_KEY_FILE bzw. ANTHROPIC_API_KEY setzen.")
+    return anthropic.Anthropic(api_key=schluessel, max_retries=3, timeout=300)
+
+
+def modelle() -> None:
+    """Listet die Modelle des OpenAI-kompatiblen Anbieters (fuer MODELL)."""
+    if ANBIETER != "openai":
+        sys.exit("Nur mit ANBIETER=openai.")
+    for m in client_erstellen().models.list():
+        print(m.id)
+
+
+def vergleich(anzahl: int) -> None:
+    """Fuer die letzten ANZAHL Umbenennungen aus dem Protokoll: damaliger Name gegen den Vorschlag
+    des jetzt eingestellten Modells. Zum Testen eines anderen Anbieters/Modells; benennt nichts um."""
+    client = client_erstellen()
+    with open(PROTOKOLL, newline="", encoding="utf-8-sig") as f:
+        eintraege = list(csv.DictReader(f, delimiter=";"))[-anzahl:]
+    # Schon wegsortierte Scans: zusaetzlich unter SUCH_ORDNER (rekursiv, nach Dateiname) suchen
+    such = Path(os.environ.get("SUCH_ORDNER", "/suche"))
+    abgelegt = {}
+    if such.is_dir():
+        for f in such.rglob("*.pdf"):
+            abgelegt.setdefault(f.name, f)
+    n = gleich = 0
+    for e in eintraege:
+        if "/" in e["neu"] or "\\" in e["neu"]:
+            continue
+        p = SCANS / e["ordner"] / e["neu"]
+        if not p.is_file():
+            p = abgelegt.get(e["neu"], p)
+        if not p.is_file():
+            print(f"- fehlt (verschoben?): {e['ordner']}/{e['neu']}")
+            continue
+        sd = scan_datum(e["alt"]) if RE_ROHSCAN.match(e["alt"]) else dt.date.today()
+        person = e["ordner"] if e["ordner"] != "." else ""
+        try:
+            text, _ = text_lesen(p)
+            v = vorschlag(client, text, sd, person)
+            neu = neuer_name(v, sd)[0] if v["sicher"] else f"UNSICHER: {sauber(v['hinweis'])}"
+        except Exception as ex:  # einzelne Datei, weiter mit der naechsten
+            neu = f"FEHLER: {type(ex).__name__}: {str(ex)[:200]}"
+        alt = re.sub(r"( \(\d+\))?\.pdf$", "", e["neu"], flags=re.IGNORECASE)
+        n += 1
+        gleich += neu == alt
+        print(f"{'=' if neu == alt else '*'} bisher: {alt}\n  jetzt:  {neu}")
+    print(f"{gleich} von {n} gleich ({anbieter_text()}, Modell {MODELL})")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     befehl = sys.argv[1] if len(sys.argv) > 1 else "dauer"
@@ -617,17 +757,18 @@ def main() -> None:
         ok = ntfy("Scan-Dienst: Test", "Testmeldung vom Scan-Dienst.")
         print("Testmeldung gesendet." if ok else "Testmeldung NICHT gesendet, siehe oben.")
         sys.exit(0 if ok else 1)
-    schluessel = geheimnis("ANTHROPIC_API_KEY")
-    if not schluessel:
-        sys.exit("Kein API-Schlüssel: ANTHROPIC_API_KEY_FILE bzw. ANTHROPIC_API_KEY setzen.")
+    if befehl == "modelle":
+        modelle(); return
+    if befehl == "vergleich":
+        vergleich(int(sys.argv[2]) if len(sys.argv) > 2 else 20); return
     if not SCANS.is_dir():
         sys.exit(f"Scan-Ordner fehlt: {SCANS}")
-    client = anthropic.Anthropic(api_key=schluessel, max_retries=3, timeout=300)
+    client = client_erstellen()
     zustand = lade_zustand()
     if befehl in ("einmal", "probe"):
         durchlauf(client, zustand, probe=befehl == "probe"); return
-    log.info("Scan-Dienst gestartet: %s, alle %s s, Modell %s, ntfy %s",
-             SCANS, INTERVALL, MODELL, ntfy_status())
+    log.info("Scan-Dienst gestartet: %s, alle %s s, %s, Modell %s, ntfy %s",
+             SCANS, INTERVALL, anbieter_text(), MODELL, ntfy_status())
     fehler_in_folge = 0
     while True:
         try:
