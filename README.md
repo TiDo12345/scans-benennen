@@ -84,7 +84,7 @@ Die Regeln stehen als Anweisung an das Modell in [dienst.py](dienst.py) (`ANWEIS
 
 - Umstellen: in `docker-compose.yml` die vorbereiteten Zeilen einschalten, dann `docker compose up -d --build`.
 - Verfügbare Modelle zeigt `docker compose run --rm scans-benennen modelle`.
-- Vergleich mit den bisherigen Namen: `docker compose run --rm scans-benennen vergleich 20` lässt die letzten 20 Umbenennungen neu vorschlagen und zeigt Abweichungen (benennt nichts um).
+- Vergleich mit den bisherigen Namen: `docker compose run --rm scans-benennen vergleich 20` lässt die letzten 20 Umbenennungen neu vorschlagen und zeigt Abweichungen (benennt nichts um). Schon wegsortierte Scans findet er nach Dateinamen, wenn ihr Ablageordner schreibgeschützt unter `/suche` eingehängt ist.
 - Vorher mit `probe` prüfen, ob die Vorschläge taugen: kleine Modelle halten sich schlechter an die Regeln (Abkürzungen, Absender ohne Rechtsform) und lassen sich leichter vom Scan-Text beeinflussen.
 - Die API muss Chat Completions mit `response_format` vom Typ `json_schema` verstehen. `EFFORT` geht als `reasoning_effort` mit; versteht ein Server das nicht, `EFFORT: ""` setzen.
 - Hetzner: Inference Token in der [Hetzner Console](https://console.hetzner.com) in einem eigenen Projekt anlegen, Verbrauchslimit niedrig (z. B. 2 €).

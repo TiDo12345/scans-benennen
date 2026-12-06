@@ -695,14 +695,24 @@ def vergleich(anzahl: int) -> None:
     client = client_erstellen()
     with open(PROTOKOLL, newline="", encoding="utf-8-sig") as f:
         eintraege = list(csv.DictReader(f, delimiter=";"))[-anzahl:]
+    # Schon wegsortierte Scans: zusaetzlich unter SUCH_ORDNER (rekursiv, nach Dateiname) suchen
+    such = Path(os.environ.get("SUCH_ORDNER", "/suche"))
+    abgelegt = {}
+    if such.is_dir():
+        for f in such.rglob("*.pdf"):
+            abgelegt.setdefault(f.name, f)
     n = gleich = 0
     for e in eintraege:
+        if "/" in e["neu"] or "\\" in e["neu"]:
+            continue
         p = SCANS / e["ordner"] / e["neu"]
-        if "/" in e["neu"] or "\\" in e["neu"] or not p.is_file():
+        if not p.is_file():
+            p = abgelegt.get(e["neu"], p)
+        if not p.is_file():
             print(f"- fehlt (verschoben?): {e['ordner']}/{e['neu']}")
             continue
         sd = scan_datum(e["alt"]) if RE_ROHSCAN.match(e["alt"]) else dt.date.today()
-        person = p.parent.name if p.parent != SCANS else ""
+        person = e["ordner"] if e["ordner"] != "." else ""
         try:
             text, _ = text_lesen(p)
             v = vorschlag(client, text, sd, person)
