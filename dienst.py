@@ -24,6 +24,8 @@ Befehle:
   python dienst.py probe      ein Durchlauf ohne Umbenennen (zeigt Vorschlaege)
   python dienst.py ntfy-test  prueft geheim/ntfy.url und schickt eine Testmeldung
   python dienst.py modelle    listet die Modelle der OpenAI-kompatiblen API (ANBIETER=openai)
+  python dienst.py vergleich [N]  letzte N Umbenennungen (Standard 20) neu vorschlagen lassen und
+                              mit dem damaligen Namen vergleichen; benennt nichts um
   python dienst.py undo [AB]  Umbenennungen aus dem Protokoll zurueckdrehen, nur Zeilen
                               mit zeitpunkt >= AB (z. B. 2026-11-14T16:00); ohne AB alle
 
@@ -687,6 +689,33 @@ def modelle() -> None:
         print(m.id)
 
 
+def vergleich(anzahl: int) -> None:
+    """Fuer die letzten ANZAHL Umbenennungen aus dem Protokoll: damaliger Name gegen den Vorschlag
+    des jetzt eingestellten Modells. Zum Testen eines anderen Anbieters/Modells; benennt nichts um."""
+    client = client_erstellen()
+    with open(PROTOKOLL, newline="", encoding="utf-8-sig") as f:
+        eintraege = list(csv.DictReader(f, delimiter=";"))[-anzahl:]
+    n = gleich = 0
+    for e in eintraege:
+        p = SCANS / e["ordner"] / e["neu"]
+        if "/" in e["neu"] or "\\" in e["neu"] or not p.is_file():
+            print(f"- fehlt (verschoben?): {e['ordner']}/{e['neu']}")
+            continue
+        sd = scan_datum(e["alt"]) if RE_ROHSCAN.match(e["alt"]) else dt.date.today()
+        person = p.parent.name if p.parent != SCANS else ""
+        try:
+            text, _ = text_lesen(p)
+            v = vorschlag(client, text, sd, person)
+            neu = neuer_name(v, sd)[0] if v["sicher"] else f"UNSICHER: {sauber(v['hinweis'])}"
+        except Exception as ex:  # einzelne Datei, weiter mit der naechsten
+            neu = f"FEHLER: {type(ex).__name__}: {str(ex)[:200]}"
+        alt = re.sub(r"( \(\d+\))?\.pdf$", "", e["neu"], flags=re.IGNORECASE)
+        n += 1
+        gleich += neu == alt
+        print(f"{'=' if neu == alt else '*'} bisher: {alt}\n  jetzt:  {neu}")
+    print(f"{gleich} von {n} gleich ({anbieter_text()}, Modell {MODELL})")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     befehl = sys.argv[1] if len(sys.argv) > 1 else "dauer"
@@ -699,6 +728,8 @@ def main() -> None:
         sys.exit(0 if ok else 1)
     if befehl == "modelle":
         modelle(); return
+    if befehl == "vergleich":
+        vergleich(int(sys.argv[2]) if len(sys.argv) > 2 else 20); return
     if not SCANS.is_dir():
         sys.exit(f"Scan-Ordner fehlt: {SCANS}")
     client = client_erstellen()
