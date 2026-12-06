@@ -10,13 +10,23 @@ services:
     # Eigener Benutzer mit Lese-/Schreibrecht nur auf den Scan-Ordner, nie root
     user: "${SCAN_UID:?SCAN_UID fehlt in .env}:${SCAN_GID:?SCAN_GID fehlt in .env}"
     environment:
+      # --- Sprachmodell: Claude-API (Standard) ...
+      ANBIETER: anthropic
       ANTHROPIC_API_KEY_FILE: /geheim/anthropic.key
+      MODELL: claude-opus-5-5                # günstiger: claude-haiku-5-5
+      # --- ... oder OpenAI-kompatibel, z. B. Hetzner Inference API (DE, keine Speicherung).
+      # Dafür die drei Zeilen oben auskommentieren und diese einschalten:
+      # ANBIETER: openai
+      # API_BASE: https://inference.hetzner.com/v1
+      # API_KEY_FILE: /geheim/api.key
+      # MODELL: zai-org/GLM-5.3-Flash          # Liste: docker compose run --rm scans-benennen modelle
+      # Lokal mit Ollama auf demselben Rechner: API_BASE: http://172.17.0.1:11434/v1, MODELL: qwen3:4b,
+      # API_KEY_FILE weglassen
       NTFY_URL_FILE: /geheim/ntfy.url        # optional; Datei weglassen = keine Meldungen
       INTERVALL: "15"                        # Sekunden zwischen zwei Durchläufen (nur Ordner auflisten)
       RUHEZEIT: "15"                         # Datei so lange und zwei Durchläufe lang unverändert
       SEITEN: "2"                            # so viele Seiten werden gelesen (Rest ignoriert)
-      MODELL: claude-opus-5-5                # günstiger: claude-haiku-5-5
-      EFFORT: low
+      EFFORT: low                            # Denkaufwand; leer ("") = nicht senden
       NTFY_ERFOLG: "0"                       # 1 = auch jede erfolgreiche Umbenennung melden
       MAX_MB: "200"                          # größere PDFs werden nicht gelesen (Meldung "unklar")
       UPDATE_TAGE: "90"                      # ab diesem Image-Alter monatlich ntfy "Update fällig"

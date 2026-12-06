@@ -5,8 +5,9 @@ Ein kleiner Docker-Dienst, der neue Rohscans automatisch sinnvoll benennt:
 `20261007_185514_Report_0001.pdf` → `2026-10-07 Stadtwerke Musterstadt Jahresabrechnung Strom 2025.pdf`
 
 Gedacht für einen Scanner, der PDFs in einen Netzwerkordner legt (z. B. auf einem NAS). Der Dienst liest die
-ersten Seiten per Texterkennung, lässt die Claude-API Datum, Absender und Betreff bestimmen und benennt die
-Datei um. Ist er sich nicht sicher, bleibt die Datei liegen und er sagt Bescheid.
+ersten Seiten per Texterkennung, lässt ein Sprachmodell Datum, Absender und Betreff bestimmen und benennt die
+Datei um. Als Sprachmodell dient die Claude-API oder jede OpenAI-kompatible API, z. B. die Hetzner Inference API
+(Deutschland) oder ein lokales Modell mit Ollama (siehe [Anbieter](#anbieter)). Ist er sich nicht sicher, bleibt die Datei liegen und er sagt Bescheid.
 
 Läuft seit November 2026 auf einer QNAP TS-464 (Container Station), sollte aber auf jedem Linux-Rechner mit
 Docker laufen. Regeln und Beispiele sind auf deutsche Briefe und Belege zugeschnitten.
@@ -17,7 +18,7 @@ Docker laufen. Regeln und Beispiele sind auf deutsche Briefe und Belege zugeschn
 | --- | --- |
 | 1. Suchen | alle 15 s: Rohscans (`*_Report_NNNN.pdf`) im Scan-Ordner und seinen direkten Unterordnern (z. B. ein Ordner je Person; nicht `_…`, `.…`, `@…`, `#…`). Die Datei muss 15 s und zwei Durchläufe lang unverändert sein, damit der Scanner sicher fertig ist. Ein Scan ist meist nach 30–60 s umbenannt |
 | 2. Lesen | `pdftotext`, bei Scans ohne Textebene lokale OCR (OCRmyPDF/Tesseract, Deutsch), erste 2 Seiten (`SEITEN`). Kopfüber oder quer eingelegte Seiten werden gedreht, schiefe gerade gerichtet. Das Original bleibt unverändert |
-| 3. Benennen | nur der erkannte Text geht an die Claude-API (strukturierte JSON-Antwort): Dokumentdatum, Absender, Betreff, sicher ja/nein |
+| 3. Benennen | nur der erkannte Text geht an das Sprachmodell (strukturierte JSON-Antwort): Dokumentdatum, Absender, Betreff, sicher ja/nein |
 | 4. Umbenennen | wenn sicher: umbenennen, nie überschreiben (bei gleichem Namen ` (2)`), Zeile ins Protokoll `daten/umbenennungen.csv` (für `undo`) |
 | Unklar | Datei bleibt liegen, daneben eine `.txt` mit dem Grund, optional eine ntfy-Meldung. Kein erneuter Versuch, solange die Datei unverändert ist |
 | Fehler | API nicht erreichbar, Rate-Limit oder überlastet: der nächste Durchlauf versucht es erneut. Andere Fehler betreffen nur diese eine Datei |
@@ -28,12 +29,12 @@ Docker laufen. Regeln und Beispiele sind auf deutsche Briefe und Belege zugeschn
 - **Absender:** kurz und wiedererkennbar. Firmen, Versicherungen und Praxen nur mit dem prägenden Namen, ohne Rechtsform und Branchenwort („Procar Automobile GmbH & Co. KG“ → „Procar“), Ärzte mit Titel („Dr. Müller“), Behörden, Kassen, Banken und Kliniken mit Ort („Finanzamt Musterstadt“). Gängige Abkürzungen werden genutzt (TK, AOK, Kfz, AGB …).
 - **Betreff:** Dokumentart und wichtigstes Merkmal, 2 bis 6 Wörter, ohne Nummern, Beträge oder Namen.
 
-Die Regeln stehen als Anweisung an Claude in [dienst.py](dienst.py) (`ANWEISUNG`) und lassen sich dort anpassen.
+Die Regeln stehen als Anweisung an das Modell in [dienst.py](dienst.py) (`ANWEISUNG`) und lassen sich dort anpassen.
 
 ## Voraussetzungen
 
 - Linux-Rechner oder NAS mit Docker und `docker compose`
-- ein Schlüssel für die [Claude-API](https://console.anthropic.com) (eigener Schlüssel nur für diesen Dienst, mit monatlichem Ausgabelimit)
+- ein Schlüssel für die [Claude-API](https://console.anthropic.com) oder einen OpenAI-kompatiblen Anbieter (eigener Schlüssel nur für diesen Dienst, mit monatlichem Ausgabelimit); für ein lokales Modell kein Schlüssel
 - ein Scanner, der Dateien wie `20261007_185514_Report_0001.pdf` ablegt. Andere Namensmuster: `ROHSCAN_MUSTER` setzen (regulärer Ausdruck, die ersten drei Gruppen sind Jahr, Monat, Tag)
 - optional ein [ntfy](https://ntfy.sh)-Kanal für Meldungen aufs Handy
 
@@ -43,7 +44,8 @@ Die Regeln stehen als Anweisung an Claude in [dienst.py](dienst.py) (`ANWEISUNG`
 2. **Benutzer:** am besten ein eigener Benutzer, der nur auf den Scan-Ordner schreiben darf. Seine Nummern mit `id -u <name>` und `id -g <name>`.
 3. **`.env`** aus [.env.example](.env.example) anlegen: Pfad zum Scan-Ordner und die Benutzernummern.
 4. **Geheimnisse** in den Unterordner `geheim/` (bleibt lokal, steht in `.gitignore`):
-   - `geheim/anthropic.key`: der API-Schlüssel als einzige Zeile
+   - `geheim/anthropic.key`: der Claude-API-Schlüssel als einzige Zeile, oder
+   - `geheim/api.key`: der Schlüssel des OpenAI-kompatiblen Anbieters (z. B. Hetzner Inference Token)
    - `geheim/ntfy.url` (optional): die ntfy-Adresse `https://…`
 
    Rechte so setzen, dass nur der Dienst-Benutzer (und Admins) sie lesen können, z. B. `chown -R <name> geheim && chmod 700 geheim && chmod 600 geheim/*`.
@@ -71,12 +73,29 @@ Die Regeln stehen als Anweisung an Claude in [dienst.py](dienst.py) (`ANWEISUNG`
 | Neue Version | `git pull`, dann `docker compose up -d --build` |
 | Update | Das Image wird lokal gebaut, Watchtower & Co. finden dafür nichts. Ist es älter als 90 Tage (`UPDATE_TAGE`), meldet der Dienst per ntfy „Update fällig“, danach alle 30 Tage. Dann: `docker compose build --pull && docker compose up -d` |
 
+## Anbieter
+
+| `ANBIETER` | `API_BASE` | `MODELL` (Beispiel) | Schlüssel | Daten |
+| --- | --- | --- | --- | --- |
+| `anthropic` (Standard) | – | `claude-opus-5-5` | `geheim/anthropic.key` | Anthropic, USA |
+| `openai` | `https://inference.hetzner.com/v1` | `zai-org/GLM-5.3-Flash` | `geheim/api.key` | Hetzner, Rechenzentren in der EU, keine Speicherung von Anfragen |
+| `openai` | `http://172.17.0.1:11434/v1` (Ollama auf dem Docker-Rechner) | `qwen3:4b` | keiner | bleiben im Haus |
+| `openai` | jede andere OpenAI-kompatible Adresse (STACKIT, OVH, Mistral, IONOS, LM Studio, llama.cpp) | je Anbieter | `geheim/api.key` | je Anbieter |
+
+- Umstellen: in `docker-compose.yml` die vorbereiteten Zeilen einschalten, dann `docker compose up -d --build`.
+- Verfügbare Modelle zeigt `docker compose run --rm scans-benennen modelle`.
+- Vorher mit `probe` prüfen, ob die Vorschläge taugen: kleine Modelle halten sich schlechter an die Regeln (Abkürzungen, Absender ohne Rechtsform) und lassen sich leichter vom Scan-Text beeinflussen.
+- Die API muss Chat Completions mit `response_format` vom Typ `json_schema` verstehen. `EFFORT` geht als `reasoning_effort` mit; versteht ein Server das nicht, `EFFORT: ""` setzen.
+- Hetzner: Inference Token in der [Hetzner Console](https://console.hetzner.com) in einem eigenen Projekt anlegen, Verbrauchslimit niedrig (z. B. 2 €).
+
 ### Einstellungen (in `docker-compose.yml`)
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `MODELL` | `claude-opus-5-5` | günstiger: `claude-haiku-5-5` |
-| `EFFORT` | `low` | Denkaufwand des Modells |
+| `ANBIETER` | `anthropic` | `anthropic` oder `openai` (OpenAI-kompatible API) |
+| `API_BASE` | – | Adresse der OpenAI-kompatiblen API, nur bei `openai` |
+| `MODELL` | `claude-opus-5-5` | günstiger: `claude-haiku-5-5`; bei `openai` Pflicht |
+| `EFFORT` | `low` | Denkaufwand des Modells; leer = nicht senden |
 | `INTERVALL` | 15 | Sekunden zwischen zwei Durchläufen |
 | `RUHEZEIT` | 15 | so lange muss eine Datei unverändert sein |
 | `SEITEN` | 2 | so viele Seiten werden gelesen |
@@ -98,8 +117,8 @@ Die Regeln stehen als Anweisung an Claude in [dienst.py](dienst.py) (`ANWEISUNG`
 
 ## Kosten und Datenschutz
 
-- Pro Scan etwa 3.000 Eingabe- und wenige hundert Ausgabe-Token: mit `claude-opus-5-5` rund 1–2 Cent, mit `claude-haiku-5-5` deutlich weniger. Abgerechnet wird über die Claude-API.
-- Das PDF verlässt den Rechner nicht, nur der erkannte Text der ersten Seiten. Der enthält Namen, Adressen und bei Arztunterlagen Gesundheitsdaten. Laut Anthropic werden API-Daten standardmäßig nicht zum Training verwendet.
+- Pro Scan etwa 3.000 Eingabe- und wenige hundert Ausgabe-Token: mit `claude-opus-5-5` rund 1–2 Cent, mit `claude-haiku-5-5` deutlich weniger. Bei der Hetzner Inference API (`GLM-5.3-Flash`: 0,10 € je Mio. Eingabe-, 0,40 € je Mio. Ausgabe-Token, Stand 12/2026) unter 0,1 Cent.
+- Das PDF verlässt den Rechner nicht, nur der erkannte Text der ersten Seiten. Der enthält Namen, Adressen und bei Arztunterlagen Gesundheitsdaten. Laut Anthropic werden API-Daten standardmäßig nicht zum Training verwendet. Hetzner speichert laut eigener Aussage weder Anfragen noch Antworten und trainiert nicht damit. Mit einem lokalen Modell verlässt gar nichts das Haus.
 - ntfy-Meldungen enthalten nur den Rohdateinamen und den Grund, keine Dokumentinhalte.
 
 ## Lizenz
