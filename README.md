@@ -97,6 +97,8 @@ Die Regeln stehen als Anweisung an das Modell in [dienst.py](dienst.py) (`ANWEIS
 | `API_BASE` | – | Adresse der OpenAI-kompatiblen API, nur bei `openai` |
 | `MODELL` | `claude-opus-5-5` | günstiger: `claude-haiku-5-5`; bei `openai` Pflicht |
 | `EFFORT` | `low` | Denkaufwand des Modells; leer = nicht senden |
+| `ZWEITES_MODELL` | – | meldet `MODELL` „unsicher“, wird dieses Modell noch einmal gefragt (z. B. `zai-org/GLM-5.3` nach `zai-org/GLM-5.3-Flash`); bleibt es unsicher, bleibt die Datei liegen |
+| `ZWEITER_EFFORT` | `medium` | Denkaufwand beim zweiten Versuch |
 | `INTERVALL` | 15 | Sekunden zwischen zwei Durchläufen |
 | `RUHEZEIT` | 15 | so lange muss eine Datei unverändert sein |
 | `SEITEN` | 2 | so viele Seiten werden gelesen |

@@ -20,6 +20,7 @@ services:
       # API_BASE: https://inference.hetzner.com/v1
       # API_KEY_FILE: /geheim/api.key
       # MODELL: zai-org/GLM-5.3-Flash          # Liste: docker compose run --rm scans-benennen modelle
+      # ZWEITES_MODELL: zai-org/GLM-5.3       # fragt nach, wenn MODELL "unsicher" meldet
       # Lokal mit Ollama auf demselben Rechner: API_BASE: http://172.17.0.1:11434/v1, MODELL: qwen3:4b,
       # API_KEY_FILE weglassen
       NTFY_URL_FILE: /geheim/ntfy.url        # optional; Datei weglassen = keine Meldungen

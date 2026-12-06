@@ -78,6 +78,9 @@ ANBIETER = os.environ.get("ANBIETER", "anthropic").strip().lower()
 API_BASE = os.environ.get("API_BASE", "").strip()
 MODELL = os.environ.get("MODELL", "claude-opus-5-5" if ANBIETER == "anthropic" else "").strip()
 EFFORT = os.environ.get("EFFORT", "low").strip()  # leer = Parameter nicht senden
+# Meldet MODELL "unsicher", fragt ZWEITES_MODELL (z. B. ein groesseres) noch einmal, mit ZWEITER_EFFORT
+ZWEITES_MODELL = os.environ.get("ZWEITES_MODELL", "").strip()
+ZWEITER_EFFORT = os.environ.get("ZWEITER_EFFORT", "medium").strip()
 NTFY_ERFOLG = os.environ.get("NTFY_ERFOLG", "0") == "1"
 
 # Rohscan-Namen des Scanners; die ersten drei Gruppen muessen Jahr, Monat und Tag sein.
@@ -328,18 +331,35 @@ def anfrage_text(text: str, sd: dt.date, person: str) -> str:
 
 def vorschlag(client, text: str, sd: dt.date, person: str) -> dict:
     inhalt = anfrage_text(text, sd, person)
-    roh = openai_antwort(client, inhalt) if ANBIETER == "openai" else claude_antwort(client, inhalt)
-    return antwort_pruefen(roh)
+    v = frage(client, inhalt, MODELL, EFFORT)
+    if v["sicher"] or not ZWEITES_MODELL:
+        return v
+    log.info("unsicher mit %s (%s), zweiter Versuch mit %s", MODELL, sauber(v["hinweis"])[:120],
+             ZWEITES_MODELL)
+    try:
+        v2 = frage(client, inhalt, ZWEITES_MODELL, ZWEITER_EFFORT)
+    except Unklar as e:
+        v["hinweis"] = f"{v['hinweis']}; 2. Versuch: {e}"[:300]
+        return v
+    if not v2["sicher"]:
+        v2["hinweis"] = f"{v['hinweis']}; 2. Versuch ({ZWEITES_MODELL}): {v2['hinweis']}"[:300]
+    return v2
 
 
-def claude_antwort(client: anthropic.Anthropic, inhalt: str) -> str:
+def frage(client, inhalt: str, modell: str, effort: str) -> dict:
+    if ANBIETER == "openai":
+        return antwort_pruefen(openai_antwort(client, inhalt, modell, effort))
+    return antwort_pruefen(claude_antwort(client, inhalt, modell, effort))
+
+
+def claude_antwort(client: anthropic.Anthropic, inhalt: str, modell: str, effort: str) -> str:
     antwort = client.beta.messages.create(
-        model=MODELL,
+        model=modell,
         max_tokens=16000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         system=ANWEISUNG,
-        output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": SCHEMA}},
+        output_config={"effort": effort or "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": inhalt}],
     )
     if antwort.stop_reason == "refusal":
@@ -349,12 +369,12 @@ def claude_antwort(client: anthropic.Anthropic, inhalt: str) -> str:
     return "".join(b.text for b in antwort.content if b.type == "text")
 
 
-def openai_antwort(client: openai.OpenAI, inhalt: str) -> str:
+def openai_antwort(client: openai.OpenAI, inhalt: str, modell: str, effort: str) -> str:
     """Chat Completions mit JSON-Schema (strukturierte Ausgabe). Laut Doku unterstuetzt von der
     Hetzner Inference API, Ollama, LM Studio, llama.cpp-Server, vLLM und den EU-Clouds."""
-    extra = {"reasoning_effort": EFFORT} if EFFORT else {}
+    extra = {"reasoning_effort": effort} if effort else {}
     antwort = client.chat.completions.create(
-        model=MODELL,
+        model=modell,
         max_tokens=8000,  # enthaelt bei denkenden Modellen auch die Denk-Token
         messages=[{"role": "system", "content": ANWEISUNG},
                   {"role": "user", "content": inhalt}],
