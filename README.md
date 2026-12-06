@@ -9,7 +9,8 @@ ersten Seiten per Texterkennung, lässt ein Sprachmodell Datum, Absender und Bet
 Datei um. Als Sprachmodell dient die Claude-API oder jede OpenAI-kompatible API, z. B. die Hetzner Inference API
 (Deutschland) oder ein lokales Modell mit Ollama (siehe [Anbieter](#anbieter)). Ist er sich nicht sicher, bleibt die Datei liegen und er sagt Bescheid.
 
-Läuft seit November 2026 auf einer QNAP TS-464 (Container Station), sollte aber auf jedem Linux-Rechner mit
+Läuft seit November 2026 auf einer QNAP TS-464 (Container Station), seit Dezember 2026 mit der Hetzner Inference
+API (`zai-org/GLM-5.3-Flash`, Nachfrage bei „unsicher“ mit `zai-org/GLM-5.3`). Sollte auf jedem Linux-Rechner mit
 Docker laufen. Regeln und Beispiele sind auf deutsche Briefe und Belege zugeschnitten.
 
 ## Ablauf
@@ -85,6 +86,7 @@ Die Regeln stehen als Anweisung an das Modell in [dienst.py](dienst.py) (`ANWEIS
 - Umstellen: in `docker-compose.yml` die vorbereiteten Zeilen einschalten, dann `docker compose up -d --build`.
 - Verfügbare Modelle zeigt `docker compose run --rm scans-benennen modelle`.
 - Vergleich mit den bisherigen Namen: `docker compose run --rm scans-benennen vergleich 20` lässt die letzten 20 Umbenennungen neu vorschlagen und zeigt Abweichungen (benennt nichts um). Schon wegsortierte Scans findet er nach Dateinamen, wenn ihr Ablageordner schreibgeschützt unter `/suche` eingehängt ist.
+- Bewährt (Vergleich 12/2026 gegen Opus): `MODELL: zai-org/GLM-5.3-Flash` mit `ZWEITES_MODELL: zai-org/GLM-5.3`. Datum und Absender stimmten immer, Betreffe sind etwas anders formuliert. Kolibri 1 klang sicher, lag aber öfter falsch.
 - Vorher mit `probe` prüfen, ob die Vorschläge taugen: kleine Modelle halten sich schlechter an die Regeln (Abkürzungen, Absender ohne Rechtsform) und lassen sich leichter vom Scan-Text beeinflussen.
 - Die API muss Chat Completions mit `response_format` vom Typ `json_schema` verstehen. `EFFORT` geht als `reasoning_effort` mit; versteht ein Server das nicht, `EFFORT: ""` setzen.
 - Hetzner: Inference Token in der [Hetzner Console](https://console.hetzner.com) in einem eigenen Projekt anlegen, Verbrauchslimit niedrig (z. B. 2 €).
