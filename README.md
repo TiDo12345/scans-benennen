@@ -17,7 +17,7 @@ Docker laufen. Regeln und Beispiele sind auf deutsche Briefe und Belege zugeschn
 
 | Schritt | Was passiert |
 | --- | --- |
-| 1. Suchen | alle 15 s: Rohscans (`*_Report_NNNN.pdf`) und, mit `DOKUMENTE=1`, alle anderen PDFs, die noch nicht `JJJJ-MM-TT …pdf` heißen (z. B. von Hand hineingeschobene Dokumente), im Scan-Ordner und seinen direkten Unterordnern (z. B. ein Ordner je Person; nicht `_…`, `.…`, `@…`, `#…`). Die Datei muss 15 s und zwei Durchläufe lang unverändert sein, damit der Scanner sicher fertig ist. Ein Scan ist meist nach 30–60 s umbenannt |
+| 1. Suchen | alle 15 s: Rohscans (`*_Report_NNNN.pdf`) und, mit `DOKUMENTE=1`, alle anderen PDFs, die noch nicht `JJJJ-MM-TT …pdf` heißen (z. B. von Hand hineingeschobene Dokumente, nur direkt im Scan-Ordner, nicht in Unterordnern), im Scan-Ordner und seinen direkten Unterordnern (z. B. ein Ordner je Person; nicht `_…`, `.…`, `@…`, `#…`). Die Datei muss 15 s und zwei Durchläufe lang unverändert sein, damit der Scanner sicher fertig ist. Ein Scan ist meist nach 30–60 s umbenannt |
 | 2. Lesen | `pdftotext`, bei Scans ohne Textebene lokale OCR (OCRmyPDF/Tesseract, Deutsch), erste 2 Seiten (`SEITEN`). Kopfüber oder quer eingelegte Seiten werden gedreht, schiefe gerade gerichtet. Das Original bleibt unverändert |
 | 3. Benennen | nur der erkannte Text geht an das Sprachmodell (strukturierte JSON-Antwort): Dokumentdatum, Absender, Betreff, sicher ja/nein |
 | 4. Umbenennen | wenn sicher: umbenennen, nie überschreiben (bei gleichem Namen ` (2)`), Zeile ins Protokoll `daten/umbenennungen.csv` (für `undo`) |
@@ -109,7 +109,7 @@ Die Regeln stehen als Anweisung an das Modell in [dienst.py](dienst.py) (`ANWEIS
 | `NTFY_ERFOLG` | 0 | 1 = auch erfolgreiche Umbenennungen melden |
 | `UPDATE_TAGE` | 90 | ab diesem Image-Alter „Update fällig“ |
 | `ROHSCAN_MUSTER` | `^(\d{4})(\d{2})(\d{2})_(\d{6})_Report_(\d{4})\.pdf$` | Dateinamen des Scanners |
-| `DOKUMENTE` | 1 | 1 = auch andere PDFs benennen (nicht: schon `JJJJ-MM-TT …pdf`, Namen mit `.`, `~`, `_`, `@`, `#` am Anfang). Ohne Datum im Inhalt gilt das Änderungsdatum der Datei. 0 = nur Rohscans |
+| `DOKUMENTE` | 1 | 1 = auch andere PDFs direkt im Scan-Ordner benennen, Unterordner nur Rohscans (nicht: schon `JJJJ-MM-TT …pdf`, Namen mit `.`, `~`, `_`, `@`, `#` am Anfang). Ohne Datum im Inhalt gilt das Änderungsdatum der Datei. 0 = nur Rohscans |
 
 ## Sicherheit
 

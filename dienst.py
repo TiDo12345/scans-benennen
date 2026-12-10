@@ -5,8 +5,8 @@
 
 Ablauf je Durchlauf (alle INTERVALL Sekunden):
   1. Rohscans im Scan-Ordner und seinen direkten Unterordnern suchen
-     (z. B. ein Ordner je Person: Anna/, Ben/ ...), mit DOKUMENTE=1 auch jedes andere PDF,
-     das noch nicht "JJJJ-MM-TT ....pdf" heisst. Nur Dateien, die seit RUHEZEIT Sekunden
+     (z. B. ein Ordner je Person: Anna/, Ben/ ...), mit DOKUMENTE=1 auch jedes andere PDF
+     direkt im Scan-Ordner (nicht in Unterordnern), das noch nicht "JJJJ-MM-TT ....pdf" heisst. Nur Dateien, die seit RUHEZEIT Sekunden
      unveraendert sind (Scanner fertig).
   2. Text lesen: pdftotext, sonst lokale OCR (OCRmyPDF/Tesseract, Deutsch),
      nur die ersten SEITEN Seiten. Das PDF selbst verlaesst den Rechner nicht.
@@ -88,7 +88,8 @@ NTFY_ERFOLG = os.environ.get("NTFY_ERFOLG", "0") == "1"
 # Standard: 20261007_185514_Report_0001.pdf. Andere Scanner: ROHSCAN_MUSTER setzen.
 RE_ROHSCAN = re.compile(os.environ.get(
     "ROHSCAN_MUSTER", r"^(\d{4})(\d{2})(\d{2})_(\d{6})_Report_(\d{4})\.pdf$"), re.IGNORECASE)
-# DOKUMENTE=1: auch andere PDFs umbenennen, die jemand von Hand in den Ordner legt. Ausgenommen
+# DOKUMENTE=1: auch andere PDFs umbenennen, die jemand von Hand direkt in den Scan-Ordner legt
+# (nicht in Unterordner). Ausgenommen
 # sind schon fertig benannte ("JJJJ-MM-TT ...pdf", so benennt der Dienst selbst -> keine Schleife)
 # und versteckte/temporaere Dateien.
 DOKUMENTE = os.environ.get("DOKUMENTE", "1") == "1"
@@ -163,17 +164,18 @@ def rohscans() -> list[Path]:
     for o in ordner:
         try:
             funde += [p for p in o.iterdir()
-                      if ist_kandidat(p.name) and p.is_file() and not p.is_symlink()]
+                      if ist_kandidat(p.name, o == SCANS) and p.is_file() and not p.is_symlink()]
         except OSError as e:  # ein Unterordner nicht lesbar -> die anderen trotzdem
             log.warning("Ordner nicht lesbar: %s (%s)", o, e)
     return sorted(funde)
 
 
-def ist_kandidat(name: str) -> bool:
-    """Rohscan des Scanners oder (DOKUMENTE=1) ein noch nicht fertig benanntes PDF."""
+def ist_kandidat(name: str, oberster: bool = True) -> bool:
+    """Rohscan des Scanners (auch in Unterordnern) oder (DOKUMENTE=1) ein noch nicht fertig
+    benanntes PDF, das direkt im Scan-Ordner liegt (Unterordner bleiben unangetastet)."""
     if RE_ROHSCAN.match(name):
         return True
-    return (DOKUMENTE and name.lower().endswith(".pdf") and not RE_FERTIG.match(name)
+    return (DOKUMENTE and oberster and name.lower().endswith(".pdf") and not RE_FERTIG.match(name)
             and not name.startswith((".", "~", "_", "@", "#")))
 
 
