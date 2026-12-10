@@ -5,7 +5,8 @@
 
 Ablauf je Durchlauf (alle INTERVALL Sekunden):
   1. Rohscans im Scan-Ordner und seinen direkten Unterordnern suchen
-     (z. B. ein Ordner je Person: Anna/, Ben/ ...). Nur Dateien, die seit RUHEZEIT Sekunden
+     (z. B. ein Ordner je Person: Anna/, Ben/ ...), mit DOKUMENTE=1 auch jedes andere PDF,
+     das noch nicht "JJJJ-MM-TT ....pdf" heisst. Nur Dateien, die seit RUHEZEIT Sekunden
      unveraendert sind (Scanner fertig).
   2. Text lesen: pdftotext, sonst lokale OCR (OCRmyPDF/Tesseract, Deutsch),
      nur die ersten SEITEN Seiten. Das PDF selbst verlaesst den Rechner nicht.
@@ -87,6 +88,11 @@ NTFY_ERFOLG = os.environ.get("NTFY_ERFOLG", "0") == "1"
 # Standard: 20261007_185514_Report_0001.pdf. Andere Scanner: ROHSCAN_MUSTER setzen.
 RE_ROHSCAN = re.compile(os.environ.get(
     "ROHSCAN_MUSTER", r"^(\d{4})(\d{2})(\d{2})_(\d{6})_Report_(\d{4})\.pdf$"), re.IGNORECASE)
+# DOKUMENTE=1: auch andere PDFs umbenennen, die jemand von Hand in den Ordner legt. Ausgenommen
+# sind schon fertig benannte ("JJJJ-MM-TT ...pdf", so benennt der Dienst selbst -> keine Schleife)
+# und versteckte/temporaere Dateien.
+DOKUMENTE = os.environ.get("DOKUMENTE", "1") == "1"
+RE_FERTIG = re.compile(r"^\d{4}-\d{2}-\d{2} .+\.pdf$", re.IGNORECASE)
 PROTOKOLL_FELDER = ["zeitpunkt", "ordner", "alt", "neu", "datum", "quelle"]
 ZUSTAND = DATEN / "zustand.json"
 # Internes Protokoll nur fuer "undo", bewusst nicht im Scan-Ordner (dort stoert es nur);
@@ -157,15 +163,27 @@ def rohscans() -> list[Path]:
     for o in ordner:
         try:
             funde += [p for p in o.iterdir()
-                      if RE_ROHSCAN.match(p.name) and p.is_file() and not p.is_symlink()]
+                      if ist_kandidat(p.name) and p.is_file() and not p.is_symlink()]
         except OSError as e:  # ein Unterordner nicht lesbar -> die anderen trotzdem
             log.warning("Ordner nicht lesbar: %s (%s)", o, e)
     return sorted(funde)
 
 
-def scan_datum(name: str) -> dt.date:
-    m = RE_ROHSCAN.match(name)
-    return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+def ist_kandidat(name: str) -> bool:
+    """Rohscan des Scanners oder (DOKUMENTE=1) ein noch nicht fertig benanntes PDF."""
+    if RE_ROHSCAN.match(name):
+        return True
+    return (DOKUMENTE and name.lower().endswith(".pdf") and not RE_FERTIG.match(name)
+            and not name.startswith((".", "~", "_", "@", "#")))
+
+
+def scan_datum(p: Path) -> dt.date:
+    """Datum aus dem Rohscan-Namen; bei anderen Dokumenten das Aenderungsdatum der Datei
+    (hoechstens heute). Das Dokumentdatum darf nie danach liegen."""
+    m = RE_ROHSCAN.match(p.name)
+    if m:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return min(dt.date.fromtimestamp(p.stat().st_mtime), dt.date.today())
 
 
 def kennung(p: Path) -> str:
@@ -592,11 +610,12 @@ def eine_datei(client, zustand: dict, p: Path, rel: str, k: str,
         text, tquelle = text_lesen(p)
         if len(re.sub(r"\s", "", text)) < 20:
             raise Unklar("kein lesbarer Text")
-        v = vorschlag(client, text, scan_datum(p.name), person)
+        sd = scan_datum(p)
+        v = vorschlag(client, text, sd, person)
         if not v["sicher"]:
             raise Unklar(f"unsicher: {sauber(v['hinweis']) or 'ohne Begründung'}; Vorschlag: "
                          f"{sauber(v['absender'] + ' ' + v['betreff']) or '-'}")
-        basis, dquelle = neuer_name(v, scan_datum(p.name))
+        basis, dquelle = neuer_name(v, sd)
         if kennung(p) != k:
             log.info("während der Verarbeitung geändert, später erneut: %s", rel)
             GESEHEN.pop(rel, None)
@@ -647,8 +666,8 @@ def undo(ab: str = "") -> None:
                 not x or x in (".", "..") or "/" in x or "\\" in x for x in (e["neu"], e["alt"])):
             print(f"  ungültige Zeile übersprungen: {e}"); continue
         neu, alt = ordner / e["neu"], ordner / e["alt"]
-        if not RE_ROHSCAN.match(alt.name):
-            print(f"  übersprungen, {alt.name} ist kein Rohscan-Name"); continue
+        if not alt.name.lower().endswith(".pdf"):
+            print(f"  übersprungen, {alt.name} ist kein PDF-Name"); continue
         if not neu.exists():
             print(f"  fehlt: {neu}"); continue
         if alt.exists():
@@ -732,7 +751,8 @@ def vergleich(anzahl: int) -> None:
         if not p.is_file():
             print(f"- fehlt (verschoben?): {e['ordner']}/{e['neu']}")
             continue
-        sd = scan_datum(e["alt"]) if RE_ROHSCAN.match(e["alt"]) else dt.date.today()
+        m = RE_ROHSCAN.match(e["alt"])
+        sd = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else dt.date.today()
         person = e["ordner"] if e["ordner"] != "." else ""
         try:
             text, _ = text_lesen(p)

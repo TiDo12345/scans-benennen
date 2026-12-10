@@ -31,6 +31,7 @@ services:
       NTFY_ERFOLG: "0"                       # 1 = auch jede erfolgreiche Umbenennung melden
       MAX_MB: "200"                          # größere PDFs werden nicht gelesen (Meldung "unklar")
       UPDATE_TAGE: "90"                      # ab diesem Image-Alter monatlich ntfy "Update fällig"
+      DOKUMENTE: "1"                         # 1 = auch von Hand abgelegte PDFs benennen, 0 = nur Rohscans
       # ROHSCAN_MUSTER: '^(\d{4})(\d{2})(\d{2})_(\d{6})_Report_(\d{4})\.pdf$'   # anderer Scanner
     volumes:
       - ${SCAN_ORDNER:?SCAN_ORDNER fehlt in .env}:/scans
